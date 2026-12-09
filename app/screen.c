@@ -162,15 +162,16 @@ static unsigned music_page, subpage_return, project_return, rec_before_press, ef
 static unsigned seq_page, arp_page;
 static unsigned boot_active, boot_phase;
 static uint32_t boot_started;
-static const char *const seq_pages[] = {"1/9 BASIC", "2/9 STEP DETAILS", "3/9 RHYTHM/REC", "4/9 LOCKS", "5/9 SYNC / LOOP", "6/9 MIDI TRACK", "7/9 MIDI ROUTING", "8/9 TRACK ROLE", "9/9 SCALE"};
+static const char *const seq_pages[] = {"1/8 BASIC", "2/8 STEP DETAILS", "3/8 RHYTHM/REC", "4/8 LOCKS", "5/8 SYNC / LOOP", "6/8 MIDI TRACK", "7/8 MIDI ROUTING", "8/8 TRACK ROLE", "SCALE KEYS (OPTIONAL)"};
 enum { SEQ_PAGE_SCALE = 8 };
-/* Global scale for SEQ's black-key note selection; a session setting. */
-static unsigned scale_index, scale_root;
+/* Optional global scale for SEQ's black-key note selection; a session setting.
+ * While off, the black keys and their LEDs behave as without this feature. */
+static unsigned scale_on, scale_index, scale_root;
 static int scale_octave;
 static uint32_t scale_held;
 static unsigned scale_keys_active(void)
 {
-    return page == STEPS && !writing && !groove_pad_count(track) &&
+    return scale_on && page == STEPS && !writing && !groove_pad_count(track) &&
            (seq_page <= 3 || seq_page == SEQ_PAGE_SCALE);
 }
 static unsigned rec_down, rec_used;
@@ -1470,13 +1471,13 @@ static void draw_page_body(const struct fm1_ble_status *ble)
             } else if (col == 2) decimal(value, v->next_length, 1);
             else { static const char *const sources[] = {"AUTO", "USB", "BLE", "DIN"}; strcpy(value, sources[groove_midi_setting(track,6)]); }
         } else if (visible == STEPS && seq_page == SEQ_PAGE_SCALE) {
-            static const char *const labels[] = {"SCALE", "ROOT", "OCTAVE", "KEYS"};
+            static const char *const labels[] = {"SCALE", "TYPE", "ROOT", "OCTAVE"};
             static const char *const pitch_classes[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
             label = labels[col];
-            if (!col) strcpy(value, scales[scale_index].name);
-            else if (col == 1) strcpy(value, pitch_classes[scale_root]);
-            else if (col == 2) decimal(value, scale_octave, 1);
-            else decimal(value, scales[scale_index].count, 1);
+            if (!col) strcpy(value, scale_on ? "ON" : "OFF");
+            else if (col == 1) strcpy(value, scales[scale_index].name);
+            else if (col == 2) strcpy(value, pitch_classes[scale_root]);
+            else decimal(value, scale_octave, 1);
         } else if (visible == STEPS && seq_page == 7) {
             static const char *const roles[] = {"NORMAL", "PLAY", "OFF"};
             label = col == 0 ? "ROLE" : col == 1 ? "IN CH" : "";
@@ -1831,7 +1832,7 @@ void groove_screen_init(void)
     transport_seen = 0;
     notice = NULL;
     octave = 0;
-    scale_index = SCALE_DEFAULT; scale_root = 0; scale_octave = 0; scale_held = 0;
+    scale_on = 0; scale_index = SCALE_DEFAULT; scale_root = 0; scale_octave = 0; scale_held = 0;
     source_preview = action = action_confirm = tone_clip_ready = 0;
     seq_page = arp_page = 0;
     memset(midi_seen, 0, sizeof midi_seen);
@@ -2361,9 +2362,10 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                             notice = "EXT CLOCK - CHANGE BPM AT SOURCE"; notice_until = now + 2000U;
                         }
                     } else if (seq_page == SEQ_PAGE_SCALE) {
-                        scale_index = (unsigned)clamp((int)scale_index + controls->encoders[2], 0, SCALE_COUNT - 1);
-                        scale_root = (unsigned)clamp((int)scale_root + controls->encoders[3], 0, 11);
-                        scale_octave = clamp(scale_octave + controls->encoders[4], -SCALE_OCTAVE_LIMIT, SCALE_OCTAVE_LIMIT);
+                        if (controls->encoders[2]) scale_on = controls->encoders[2] > 0;
+                        scale_index = (unsigned)clamp((int)scale_index + controls->encoders[3], 0, SCALE_COUNT - 1);
+                        scale_root = (unsigned)clamp((int)scale_root + controls->encoders[4], 0, 11);
+                        scale_octave = clamp(scale_octave + controls->encoders[5], -SCALE_OCTAVE_LIMIT, SCALE_OCTAVE_LIMIT);
                     } else if (seq_page == 7) {
                         if (controls->encoders[2] || controls->encoders[3]) { blocked_keys |= controls->keys; if (!release_keys()) return 0; }
                         for (unsigned i=0;i<2;++i) if (controls->encoders[2+i]) {
@@ -2832,7 +2834,6 @@ unsigned groove_screen_web_mask(void)
     }
     if ((page == OVERVIEW || (page == STEPS && !seq_page)) && groove_clock_mode()) mask &= ~8U;
     if (page == STEPS && seq_page == 4 && groove_clock_mode()) mask &= ~2U;
-    if (page == STEPS && seq_page == SEQ_PAGE_SCALE) mask &= 7U; /* KEYS is a readout. */
     if (page == EFFECTS && effects_page == 2 && groove_clock_mode()) mask &= ~4U;
     if (page == RHYTHM) mask &= 7U; /* Fixed 1/16 quantization is a readout. */
     return mask;
