@@ -3,6 +3,7 @@
 #include "fm_patch.h"
 #include "version.h"
 #include "fm1_engine_control.h"
+#include "scale.h"
 #include <string.h>
 enum {
     BACK = 0x0000,
@@ -161,7 +162,18 @@ static unsigned music_page, subpage_return, project_return, rec_before_press, ef
 static unsigned seq_page, arp_page;
 static unsigned boot_active, boot_phase;
 static uint32_t boot_started;
-static const char *const seq_pages[] = {"1/8 BASIC", "2/8 STEP DETAILS", "3/8 RHYTHM/REC", "4/8 LOCKS", "5/8 SYNC / LOOP", "6/8 MIDI TRACK", "7/8 MIDI ROUTING", "8/8 TRACK ROLE"};
+static const char *const seq_pages[] = {"1/8 BASIC", "2/8 STEP DETAILS", "3/8 RHYTHM/REC", "4/8 LOCKS", "5/8 SYNC / LOOP", "6/8 MIDI TRACK", "7/8 MIDI ROUTING", "8/8 TRACK ROLE", "SCALE KEYS (OPTIONAL)"};
+enum { SEQ_PAGE_SCALE = 8 };
+/* Optional global scale for SEQ's black-key note selection; a session setting.
+ * While off, the black keys and their LEDs behave as without this feature. */
+static unsigned scale_on, scale_index, scale_root;
+static int scale_octave;
+static uint32_t scale_held;
+static unsigned scale_keys_active(void)
+{
+    return scale_on && page == STEPS && !writing && !groove_pad_count(track) &&
+           (seq_page <= 3 || seq_page == SEQ_PAGE_SCALE);
+}
 static unsigned rec_down, rec_used;
 static uint32_t rec_ms;
 static int octave;
@@ -1190,6 +1202,7 @@ static void leds(const struct groove_view *v, unsigned visible)
                 bits |= 1U << white_keys[i];
         if (v->playing && (v->play_step & ~15U) == first)
             bits ^= 1U << white_keys[v->play_step & 15U];
+        if (scale_keys_active()) bits |= scale_key_mask(&scales[scale_index]);
     } else if (visible == PRESET_BROWSER) {
         bits = 1U << white_keys[preset_slot];
     } else if (visible == MIX) {
@@ -1457,6 +1470,14 @@ static void draw_page_body(const struct fm1_ble_status *ble)
                 else decimal(value, v->tempo, 1);
             } else if (col == 2) decimal(value, v->next_length, 1);
             else { static const char *const sources[] = {"AUTO", "USB", "BLE", "DIN"}; strcpy(value, sources[groove_midi_setting(track,6)]); }
+        } else if (visible == STEPS && seq_page == SEQ_PAGE_SCALE) {
+            static const char *const labels[] = {"SCALE", "TYPE", "ROOT", "OCTAVE"};
+            static const char *const pitch_classes[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+            label = labels[col];
+            if (!col) strcpy(value, scale_on ? "ON" : "OFF");
+            else if (col == 1) strcpy(value, scales[scale_index].name);
+            else if (col == 2) strcpy(value, pitch_classes[scale_root]);
+            else decimal(value, scale_octave, 1);
         } else if (visible == STEPS && seq_page == 7) {
             static const char *const roles[] = {"NORMAL", "PLAY", "OFF"};
             label = col == 0 ? "ROLE" : col == 1 ? "IN CH" : "";
@@ -1751,6 +1772,56 @@ static void toggle_step(unsigned step)
     step_follow = 0;
     if (page != TONE_EDIT && groove_pad_count(track)) drum_parts[track] = (uint8_t)drum;
 }
+/* Mirrors the NOTE knob: an existing step takes the pitch, an empty one only
+ * sets the pitch the next white key inserts. */
+static void select_note(unsigned note)
+{
+    struct groove_view cell = {0};
+    groove_get_view(track, cursor, &cell);
+    if (step_follow && cell.playing) {
+        cursor = cell.play_step;
+        groove_get_view(track, cursor, &cell);
+    }
+    step_follow = 0;
+    selected_note = note;
+    if (!cell.step.velocity) return;
+    groove_sequence_edit(track, cursor, note, cell.step.velocity);
+    groove_get_view(track, cursor, &cell);
+    selected_note = cell.step.note; /* Respect chord pitch limits. */
+}
+/* Black keys on SEQ select a scale note and sound it while held; the outer
+ * two shift the octave window. Ownership is tracked in scale_held because the
+ * generic key loop releases every note while SEQ is in navigation mode. */
+static int scale_keys_update(uint32_t keys, uint32_t now)
+{
+    const struct scale *s = &scales[scale_index];
+    unsigned active = scale_keys_active() && !glo_down;
+    for (unsigned slot = 0; slot < SCALE_BLACK_KEYS; ++slot) {
+        unsigned key = scale_black_keys[slot];
+        uint32_t bit = 1U << key;
+        if (scale_held & bit) {
+            if (active && (keys & bit)) continue;
+            if (key_note[key] != 0xff &&
+                !post((uint8_t)(0x80 + groove_midi_input_channel(key_track[key])), key_note[key], 0, 3))
+                return 0;
+            key_note[key] = 0xff;
+            scale_held &= ~bit;
+        }
+        if (!active || !(keys & bit)) continue;
+        int note = scale_key_note(s, scale_root, scale_octave, (int)slot);
+        if (note >= 0) {
+            if (!post((uint8_t)(0x90 + groove_midi_input_channel(track)), (uint8_t)note, 100, 3)) return 0;
+            key_note[key] = (uint8_t)note;
+            key_track[key] = (uint8_t)track;
+            select_note((unsigned)note);
+        } else if (slot == 0 || slot == SCALE_BLACK_KEYS - 1) {
+            scale_octave = clamp(scale_octave + (slot ? 1 : -1), -SCALE_OCTAVE_LIMIT, SCALE_OCTAVE_LIMIT);
+            notice = "SCALE OCTAVE"; notice_until = now + 1000U;
+        }
+        scale_held |= bit;
+    }
+    return 1;
+}
 void groove_screen_init(void)
 {
     track = cursor = drum = writing = page = fm_group = op = 0;
@@ -1761,6 +1832,7 @@ void groove_screen_init(void)
     transport_seen = 0;
     notice = NULL;
     octave = 0;
+    scale_on = 0; scale_index = SCALE_DEFAULT; scale_root = 0; scale_octave = 0; scale_held = 0;
     source_preview = action = action_confirm = tone_clip_ready = 0;
     seq_page = arp_page = 0;
     memset(midi_seen, 0, sizeof midi_seen);
@@ -2268,7 +2340,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 }
                 int oct_delta = (int)((pressed >> OCT_UP) & 1U) - (int)((pressed >> OCT_DOWN) & 1U);
                 if (page == STEPS) {
-                    unsigned next = (unsigned)clamp((int)seq_page + controls->encoders[1], 0, 7);
+                    unsigned next = (unsigned)clamp((int)seq_page + controls->encoders[1], 0, SEQ_PAGE_SCALE);
                     struct groove_view v = {0}; groove_get_view(track, cursor, &v);
                     int move = controls->encoders[6] + (!next ? controls->encoders[3] : 0);
                     if (next != seq_page || move || oct_delta) {
@@ -2289,6 +2361,11 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                         if (controls->encoders[3] && groove_clock_mode()) {
                             notice = "EXT CLOCK - CHANGE BPM AT SOURCE"; notice_until = now + 2000U;
                         }
+                    } else if (seq_page == SEQ_PAGE_SCALE) {
+                        if (controls->encoders[2]) scale_on = controls->encoders[2] > 0;
+                        scale_index = (unsigned)clamp((int)scale_index + controls->encoders[3], 0, SCALE_COUNT - 1);
+                        scale_root = (unsigned)clamp((int)scale_root + controls->encoders[4], 0, 11);
+                        scale_octave = clamp(scale_octave + controls->encoders[5], -SCALE_OCTAVE_LIMIT, SCALE_OCTAVE_LIMIT);
                     } else if (seq_page == 7) {
                         if (controls->encoders[2] || controls->encoders[3]) { blocked_keys |= controls->keys; if (!release_keys()) return 0; }
                         for (unsigned i=0;i<2;++i) if (controls->encoders[2+i]) {
@@ -2536,7 +2613,9 @@ controls_done:
                 else toggle_step(first + i);
             }
     }
+    if (!scale_keys_update(keys, now)) return 0;
     for (unsigned key = 0; key < 27; ++key) {
+        if (scale_held & (1U << key)) continue;
         unsigned note = groove_key_note(track, key, octave);
         if (key_note[key] != 0xff &&
             (mode || !(keys & (1U << key)) ||
