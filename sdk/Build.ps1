@@ -460,7 +460,21 @@ try {
         '--plugin-opt=-pi32v2-enable-rep-memop','--plugin-opt=-emulated-tls','--sort-common',
         '--plugin-opt=-pi32v2-large-program=true','--plugin-opt=-pi32v2-csync-before-rti=true','--start-group',
         '--whole-archive',('../../' + $variant.frozen),'--no-whole-archive')
-    if ($spectrumLib) { $link += $spectrumLib }
+    if ($spectrumLib) {
+        # A Rust staticlib also bundles its own compiler_builtins. Link only the
+        # crate's objects: JieLi's compiler-rt keeps providing every helper to
+        # the firmware, and a prebuilt compiler_builtins can embed LLVM bitcode
+        # newer than this linker plugin reads.
+        $spectrumObjects = 'obj/spectrum'
+        if (Test-Path -LiteralPath $spectrumObjects) { Remove-Item -LiteralPath $spectrumObjects -Recurse -Force }
+        New-Item -ItemType Directory -Path $spectrumObjects | Out-Null
+        Push-Location -LiteralPath $spectrumObjects
+        try { Run (Join-Path $bin 'llvm-ar.exe') @('x', $spectrumLib) } finally { Pop-Location }
+        $own = @(Get-ChildItem -LiteralPath $spectrumObjects -File | Where-Object { $_.Name -cnotlike 'compiler_builtins-*' } |
+            Sort-Object Name | ForEach-Object { $spectrumObjects + '/' + $_.Name })
+        if (!$own.Count) { throw "No fm1-spectrum objects in $spectrumLib." }
+        $link += $own
+    }
     $link += @('../../sdk/lib/libc.a','../../sdk/lib/libcompiler_rt.a')
     $link += @('--end-group','--gc-sections','-Tgenerated/linker','-M=sdk.map','--undefined=connectivity_wl82_bluetooth_start')
     $link += @('--undefined=audio_app_bluetooth_open','--undefined=bt_get_local_name','--undefined=bt_get_mac_addr')
