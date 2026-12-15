@@ -169,6 +169,29 @@ function Test-Firmware {
             throw "Panel scan code or wiring table is outside internal SRAM: $name"
         }
     }
+    # An analyzer tap runs inside fm1_audio_irq, which keeps running while Flash
+    # is programmed. The SRAM check above covers only the tap itself, so it must
+    # also be a leaf: no call, no indirect jump, no tail jump out of itself.
+    if ($info.ContainsKey('spectrum_tap_q23')) {
+        $tap = $info['spectrum_tap_q23']
+        if (!$tap.size) { throw 'Cannot size spectrum_tap_q23.' }
+        $tapEnd = $tap.address + $tap.size
+        $listing = & (Join-Path $bin 'llvm-objdump.exe') -d -no-show-raw-insn ('-start-address=' + $tap.address) ('-stop-address=' + $tapEnd) $elf
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot disassemble spectrum_tap_q23.' }
+        $instructions = 0
+        foreach ($line in $listing) {
+            if ($line -cnotmatch '^\s*([0-9a-fA-F]+):\s') { continue }
+            $at = [Convert]::ToInt64($Matches[1],16)
+            if ($at -lt $tap.address -or $at -ge $tapEnd) { continue }
+            ++$instructions
+            if ($line -cmatch '\bcall\b|\bgoto\s+r\d') { throw "spectrum_tap_q23 must not call other code: $($line.Trim())" }
+            if ($line -cmatch '\bgoto\b[^<]*<[^:>]*:\s*([0-9a-fA-F]+)\s*>') {
+                $to = [Convert]::ToInt64($Matches[1],16)
+                if ($to -lt $tap.address -or $to -ge $tapEnd) { throw "spectrum_tap_q23 must not jump out of itself: $($line.Trim())" }
+            }
+        }
+        if ($instructions -lt 4) { throw 'Cannot inspect spectrum_tap_q23 instructions.' }
+    }
     $bytes = [IO.File]::ReadAllBytes($elf)
     function Check-Range([long]$offset,[long]$count) {
         if ($offset -lt 0 -or $count -lt 0 -or $offset -gt $bytes.LongLength -or $count -gt $bytes.LongLength - $offset) { throw 'Truncated ELF.' }
@@ -374,7 +397,7 @@ if ($Spectrum) {
     }
     if (!(Test-Path -LiteralPath (Join-Path $spectrumInclude 'spectrum.h') -PathType Leaf)) { throw "Spectrum header missing: $spectrumInclude/spectrum.h" }
     $flags += @('-DFM1_SPECTRUM', ('-I' + $spectrumInclude))
-    # Called from fm1_audio_irq: Test-Firmware enforces SRAM placement.
+    # Called from fm1_audio_irq: Test-Firmware enforces SRAM placement and that it calls nothing.
     $extra += 'spectrum_tap_q23'
     Write-Host "Spectrum analyzer: $spectrumLib"
 }
@@ -428,12 +451,6 @@ try {
     $aclTx = ' + 1024'
     $aclRx = ' + 4096'
     $linker = [IO.File]::ReadAllText((Join-Path $sdk 'config/linker.ld.in')).Replace('@SBC_DECODER@',$sbcRoot).Replace('@ACL_TX_EXTRA@',$aclTx).Replace('@ACL_RX_EXTRA@',$aclRx)
-    if ($spectrumLib) {
-        # Rust `sram-sections` code that was not inlined lands in .ram_code; keep it in SRAM.
-        $anchor = '*(.volatile_ram_code .volatile_ram_code.*)'
-        if ($linker.IndexOf($anchor) -lt 0 -or $linker.IndexOf($anchor) -ne $linker.LastIndexOf($anchor)) { throw 'Cannot place spectrum .ram_code in SRAM.' }
-        $linker = $linker.Replace($anchor, $anchor + "`n        *(.ram_code .ram_code.*)")
-    }
     Write-Text (Join-Path $build 'generated/linker') $linker
     $link = @('--plugin',(Join-Path $bin 'LLVMgold.dll'),'-o','sdk.elf') + $objects + @(
         '-flto','--plugin-opt=-pi32v2-always-use-itblock=false','--plugin-opt=-enable-ipra=true',

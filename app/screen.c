@@ -133,11 +133,6 @@ enum { OVERVIEW, STEPS, FM_EDIT, FM_ENV, FM_LFO, TONE_EDIT, MIX, BLE, PROJECT, N
     , SPECTRUM
 #endif
 };
-#ifdef FM1_SPECTRUM
-#define SPECTRUM_PAGE(p) ((p) == SPECTRUM)
-#else
-#define SPECTRUM_PAGE(p) 0
-#endif
 enum { OCT_DOWN, OCT_UP, FX, SCL, ENV, LFO, EDIT, GLO, HOME, SAVE, ARP, SEQ, PLAY, REC };
 #define BUTTON(b) (1U << (b))
 static const uint16_t colors[8] = {0x3c9f, 0x07bf, 0x4eae, 0x06d4, 0xac9f, 0xed18, 0xff06, 0xfba5};
@@ -947,6 +942,10 @@ static __attribute__((noinline)) void tone_draw(const uint8_t values[GROOVE_TONE
  * snapshot per frame, so the mark pass and every band pass paint the same
  * heights; tile_cache holds each bar's last painted height. */
 enum { SPEC_X = 8, SPEC_PITCH = 14, SPEC_W = 12, SPEC_TOP = 56, SPEC_H = 152 };
+/* The 14 px pitch, the axis labels and draw_cache.tile_cache assume 16 bars;
+ * fail the build if the linked ac791n-fft header ever disagrees. */
+_Static_assert(SPECTRUM_BARS == 16 && SPECTRUM_BARS <= sizeof saved_cache.tile_cache / sizeof saved_cache.tile_cache[0],
+               "SPECTRUM page layout needs exactly 16 bars");
 static uint8_t frame_spectrum[SPECTRUM_BARS];
 static uint32_t spectrum_ms;
 static __attribute__((noinline)) void spectrum_draw(void)
@@ -968,10 +967,25 @@ static __attribute__((noinline)) void spectrum_draw(void)
     for (unsigned i = 0; i < SPECTRUM_BARS; ++i) {
         unsigned level = frame_spectrum[i], h = level * SPEC_H / 255U, hot = level >= 240U;
         uint32_t sig = h | (hot << 8);
-        if (sig == cache->tile_cache[i])
+        uint32_t old = cache->tile_cache[i];
+        if (sig == old)
             continue;
         cache->tile_cache[i] = sig;
         unsigned x = SPEC_X + i * SPEC_PITCH;
+        if (!paint_rendering) {
+            /* Mark pass: dirty only the rows that change colour, usually one
+             * or two bands around the bar top instead of the whole column. */
+            unsigned old_h = old & 0xffU, tall = h > old_h ? h : old_h;
+            if (old > 0x1ffU || old_h > SPEC_H)
+                paint_mark(x, SPEC_TOP, SPEC_W, SPEC_H);              /* unknown: whole column */
+            else if ((old >> 8) != hot)
+                paint_mark(x, SPEC_TOP + SPEC_H - tall, SPEC_W, tall); /* colour flip: whole bar */
+            else
+                paint_mark(x, SPEC_TOP + SPEC_H - tall, SPEC_W, tall - (h < old_h ? h : old_h));
+            continue;
+        }
+        /* Band pass (band_cache is reset per band): compose the full column
+         * clipped to this band, so marked rows come out right either way. */
         paint_fill(x, SPEC_TOP, SPEC_W, SPEC_H - h, PANEL);
         if (h)
             paint_fill(x, SPEC_TOP + SPEC_H - h, SPEC_W, h, hot ? AMBER : ACCENT);
@@ -2158,6 +2172,14 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         }
         goto controls_done;
     }
+#ifdef FM1_SPECTRUM
+    if (page == SPECTRUM) {
+        /* View only: encoder 1 selects the track. The other encoders must not
+         * edit the song from a page that shows no controls. Keys still play. */
+        select_track(controls->encoders[0]);
+        goto controls_done;
+    }
+#endif
     if (page == SOURCE) {
         int delta = controls->encoders[0] + controls->encoders[1] + controls->encoders[3] + controls->encoders[6];
         source_preview = (unsigned)((int)source_preview + delta % GROOVE_SOURCES + GROOVE_SOURCES) % GROOVE_SOURCES;
@@ -2321,7 +2343,7 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         if (page != BLE) {
             unsigned tracks = page == OVERVIEW || page == STEPS || page == FM_QUICK || page == ARP_EDIT ||
                 page == EFFECTS || page == FM_ENV || (page == FM_LFO && groove_source_type(track) != GROOVE_DX7) ||
-                (page == TONE_EDIT && !advanced_edit) || SPECTRUM_PAGE(page);
+                (page == TONE_EDIT && !advanced_edit);
             select_track(tracks ? controls->encoders[0] : 0);
             {
                 if (page == OVERVIEW && (controls->encoders[1] || controls->encoders[3])) {

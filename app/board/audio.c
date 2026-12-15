@@ -58,8 +58,10 @@ FM1_AUDIO_CODE __attribute__((interrupt(""))) void fm1_audio_irq(void)
     fm1_audio_irq_restore(flags);
     if (!committed) ++statistics.overruns;
 #ifdef FM1_SPECTRUM
-    /* After the DMA commit, so FFT time never delays or drops this block.
-     * `rendered` is final (24-bit clipped). Runs the FFT every 2nd block. */
+    /* After the DMA commit. `rendered` is final (24-bit clipped). Only
+     * downmixes these 128 frames into a 256-sample window: the FFT runs in
+     * spectrum_poll() on the UI task, so this cannot push the IRQ past the
+     * next block. Test-Firmware requires it to be an SRAM leaf (Flash-safe). */
     spectrum_tap_q23(rendered, FM1_BLOCK_WORDS);
 #endif
     pending = fm1_audio_pending();
