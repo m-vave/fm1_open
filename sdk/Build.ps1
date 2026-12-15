@@ -4,7 +4,10 @@ param(
     [switch]$Package,
     [switch]$FirmwareOnly,
     [string]$Toolchain = $env:FM1_PI32_TOOLCHAIN,
-    [string]$SourceUrl = $env:FM1_SOURCE_URL
+    [string]$SourceUrl = $env:FM1_SOURCE_URL,
+    # Optional spectrum analyzer: path to an ac791n-fft checkout whose
+    # fm1-spectrum staticlib was built with `cargo build --release -p fm1-spectrum`.
+    [string]$Spectrum = $env:FM1_SPECTRUM_DIR
 )
 $ErrorActionPreference = 'Stop'
 if ($FirmwareOnly -and $Package) { throw 'Choose -FirmwareOnly for local hardware tests or -Package for distribution, not both.' }
@@ -361,6 +364,20 @@ $flags = @('-target','pi32v2','-integrated-as','-mcpu=r3','-mfprev1','-Wuninitia
     '-fno-unwind-tables','-ffunction-sections','-fdata-sections','-fmessage-length=0',
     '-cl-single-precision-constant','-mllvm','-pi32v2-large-program=true','-D__GCC_PI32V2__','-O2')
 foreach ($dir in $include) { $flags += '-I' + (Join-Path $root $dir) }
+$spectrumLib = $null
+if ($Spectrum) {
+    $spectrumRoot = [IO.Path]::GetFullPath($Spectrum)
+    $spectrumLib = Join-Path $spectrumRoot 'target/pi32v2-unknown-none/release/libfm1_spectrum.a'
+    $spectrumInclude = Join-Path $spectrumRoot 'fm1-spectrum/include'
+    if (!(Test-Path -LiteralPath $spectrumLib -PathType Leaf)) {
+        throw "Spectrum library missing: $spectrumLib. Run 'cargo build --release -p fm1-spectrum' in $spectrumRoot, or unset FM1_SPECTRUM_DIR."
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $spectrumInclude 'spectrum.h') -PathType Leaf)) { throw "Spectrum header missing: $spectrumInclude/spectrum.h" }
+    $flags += @('-DFM1_SPECTRUM', ('-I' + $spectrumInclude))
+    # Called from fm1_audio_irq: Test-Firmware enforces SRAM placement.
+    $extra += 'spectrum_tap_q23'
+    Write-Host "Spectrum analyzer: $spectrumLib"
+}
 $objects = @()
 $commands = @()
 Push-Location -LiteralPath $build
@@ -393,6 +410,7 @@ try {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root 'app') -Recurse -File | Sort-Object FullName) {
         $identityInputs += $file.FullName.Substring($root.Length+1).Replace('\','/') + ':' + (Hash $file.FullName)
     }
+    if ($spectrumLib) { $identityInputs += 'spectrum:' + (Hash $spectrumLib) }
     $buildIdentity = Hash-Text ($identityInputs -join "`n")
     $idBytes = for ($i=0; $i -lt 64; $i+=2) { '0x' + $buildIdentity.Substring($i,2) }
     if ($variant.update_family -ne 7 -or $variant.user_bytes -lt 4096 -or $variant.user_bytes % 4096) {
@@ -410,6 +428,12 @@ try {
     $aclTx = ' + 1024'
     $aclRx = ' + 4096'
     $linker = [IO.File]::ReadAllText((Join-Path $sdk 'config/linker.ld.in')).Replace('@SBC_DECODER@',$sbcRoot).Replace('@ACL_TX_EXTRA@',$aclTx).Replace('@ACL_RX_EXTRA@',$aclRx)
+    if ($spectrumLib) {
+        # Rust `sram-sections` code that was not inlined lands in .ram_code; keep it in SRAM.
+        $anchor = '*(.volatile_ram_code .volatile_ram_code.*)'
+        if ($linker.IndexOf($anchor) -lt 0 -or $linker.IndexOf($anchor) -ne $linker.LastIndexOf($anchor)) { throw 'Cannot place spectrum .ram_code in SRAM.' }
+        $linker = $linker.Replace($anchor, $anchor + "`n        *(.ram_code .ram_code.*)")
+    }
     Write-Text (Join-Path $build 'generated/linker') $linker
     $link = @('--plugin',(Join-Path $bin 'LLVMgold.dll'),'-o','sdk.elf') + $objects + @(
         '-flto','--plugin-opt=-pi32v2-always-use-itblock=false','--plugin-opt=-enable-ipra=true',
@@ -419,6 +443,7 @@ try {
         '--plugin-opt=-pi32v2-enable-rep-memop','--plugin-opt=-emulated-tls','--sort-common',
         '--plugin-opt=-pi32v2-large-program=true','--plugin-opt=-pi32v2-csync-before-rti=true','--start-group',
         '--whole-archive',('../../' + $variant.frozen),'--no-whole-archive')
+    if ($spectrumLib) { $link += $spectrumLib }
     $link += @('../../sdk/lib/libc.a','../../sdk/lib/libcompiler_rt.a')
     $link += @('--end-group','--gc-sections','-Tgenerated/linker','-M=sdk.map','--undefined=connectivity_wl82_bluetooth_start')
     $link += @('--undefined=audio_app_bluetooth_open','--undefined=bt_get_local_name','--undefined=bt_get_mac_addr')
