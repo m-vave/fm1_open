@@ -4,6 +4,10 @@
 #include "fm1_engine_control.h"
 #include "audio_output.h"
 #include <string.h>
+#ifdef FM1_SPECTRUM
+/* Rust ac791n-fft analyzer (libfm1_spectrum.a); enabled by FM1_SPECTRUM_DIR. */
+#include "spectrum.h"
+#endif
 
 #define DMA_ALIGNED __attribute__((aligned(32)))
 static int32_t receive[2][FM1_BLOCK_WORDS] DMA_ALIGNED;
@@ -53,6 +57,13 @@ FM1_AUDIO_CODE __attribute__((interrupt(""))) void fm1_audio_irq(void)
     }
     fm1_audio_irq_restore(flags);
     if (!committed) ++statistics.overruns;
+#ifdef FM1_SPECTRUM
+    /* After the DMA commit. `rendered` is final (24-bit clipped). Only
+     * downmixes these 128 frames into a 256-sample window: the FFT runs in
+     * spectrum_poll() on the UI task, so this cannot push the IRQ past the
+     * next block. Test-Firmware requires it to be an SRAM leaf (Flash-safe). */
+    spectrum_tap_q23(rendered, FM1_BLOCK_WORDS);
+#endif
     pending = fm1_audio_pending();
     if (pending) {
         fm1_audio_ack(pending);
@@ -105,6 +116,9 @@ int fm1_audio_start(void)
     FM1_ALNK_ADR3 = (uint32_t)(uintptr_t)transmit;
     FM1_ALNK_CON1 = 1U | (1U << 2) | (1U << 3) | (1U << 12) | (1U << 14);
     fm1_device_fence();
+#ifdef FM1_SPECTRUM
+    (void)spectrum_init(); /* before the IRQ is attached; -1 only if already split */
+#endif
     fm1_device_irq_attach(FM1_AUDIO_IRQ, fm1_audio_irq, FM1_AUDIO_PRIORITY);
     FM1_ALNK_CON0 |= 1U << 11;
     initialized = 1;

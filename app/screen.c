@@ -4,6 +4,10 @@
 #include "version.h"
 #include "fm1_engine_control.h"
 #include <string.h>
+#ifdef FM1_SPECTRUM
+/* Rust ac791n-fft analyzer (libfm1_spectrum.a); enabled by FM1_SPECTRUM_DIR. */
+#include "spectrum.h"
+#endif
 enum {
     BACK = 0x0000,
     PANEL = 0x18e3,
@@ -123,7 +127,12 @@ static void text(unsigned x, unsigned y, const char *s, unsigned scale, uint16_t
 }
 /* Eight tracks stay visible on HOME. SEQ maps the sixteen white keys to one
  * quarter of the 64-step pattern. All drawing and edits run on app_control. */
-enum { OVERVIEW, STEPS, FM_EDIT, FM_ENV, FM_LFO, TONE_EDIT, MIX, BLE, PROJECT, NAME, EFFECTS, SOURCE, ACTIONS, STEP_EDIT, RHYTHM, FM_QUICK, PRESET_BROWSER, ARP_EDIT, STARTUP };
+enum { OVERVIEW, STEPS, FM_EDIT, FM_ENV, FM_LFO, TONE_EDIT, MIX, BLE, PROJECT, NAME, EFFECTS, SOURCE, ACTIONS, STEP_EDIT, RHYTHM, FM_QUICK, PRESET_BROWSER, ARP_EDIT, STARTUP
+#ifdef FM1_SPECTRUM
+    /* After STARTUP, so `>= SOURCE` tests must check it first (draw_page_body). */
+    , SPECTRUM
+#endif
+};
 enum { OCT_DOWN, OCT_UP, FX, SCL, ENV, LFO, EDIT, GLO, HOME, SAVE, ARP, SEQ, PLAY, REC };
 #define BUTTON(b) (1U << (b))
 static const uint16_t colors[8] = {0x3c9f, 0x07bf, 0x4eae, 0x06d4, 0xac9f, 0xed18, 0xff06, 0xfba5};
@@ -150,8 +159,15 @@ static const char *const source_names[] = {"DX7 FM", "BASS 303", "DRUM 808", "PS
 static const char *const actions[] = {"STEP DETAILS", "RHYTHM / RECORD", "COPY STEP", "COPY PAGE", "COPY TRACK",
     "PASTE STEP", "PASTE PAGE", "PASTE TRACK", "CLEAR STEP", "CLEAR PAGE", "CLEAR TRACK",
     "REPEAT TO 32", "REPEAT TO 48", "REPEAT TO 64", "UNDO / REDO", "COPY TIMBRE", "PASTE TIMBRE",
-    "DX7 PATCH NAME", "BLUETOOTH / CLOCK", "STOP ALL / REWIND"};
+    "DX7 PATCH NAME", "BLUETOOTH / CLOCK", "STOP ALL / REWIND"
+#ifdef FM1_SPECTRUM
+    , "SPECTRUM"
+#endif
+};
 enum { ACTION_COUNT = sizeof actions / sizeof actions[0] };
+#ifdef FM1_SPECTRUM
+enum { ACTION_SPECTRUM = ACTION_COUNT - 1 };
+#endif
 static unsigned source_preview, action, action_confirm, tone_clip_ready;
 static struct groove_preset tone_clip;
 static uint32_t midi_seen[8], midi_until[8];
@@ -921,6 +937,61 @@ static __attribute__((noinline)) void tone_draw(const uint8_t values[GROOVE_TONE
         }
     }
 }
+#ifdef FM1_SPECTRUM
+/* Sixteen log-spaced bars from the audio-IRQ analyzer. draw() captures one
+ * snapshot per frame, so the mark pass and every band pass paint the same
+ * heights; tile_cache holds each bar's last painted height. */
+enum { SPEC_X = 8, SPEC_PITCH = 14, SPEC_W = 12, SPEC_TOP = 56, SPEC_H = 152 };
+/* The 14 px pitch, the axis labels and draw_cache.tile_cache assume 16 bars;
+ * fail the build if the linked ac791n-fft header ever disagrees. */
+_Static_assert(SPECTRUM_BARS == 16 && SPECTRUM_BARS <= sizeof saved_cache.tile_cache / sizeof saved_cache.tile_cache[0],
+               "SPECTRUM page layout needs exactly 16 bars");
+static uint8_t frame_spectrum[SPECTRUM_BARS];
+static uint32_t spectrum_ms;
+static __attribute__((noinline)) void spectrum_draw(void)
+{
+    if (paint_rendering && paint_top + PAINT_ROWS <= 32) return;
+    if (cache->title_cache != track) {
+        cache->title_cache = track;
+        paint_fill(0, 32, 240, 22, BACK);
+        text(8, 35, "SPECTRUM", 2, ACCENT, BACK);
+        text(184, 35, "T", 2, colors[track], BACK);
+        number(198, 35, track + 1, 1, 2, colors[track], BACK);
+        /* Band centres at 44.1 kHz: bar 0 ~0.2 kHz, bar 8 ~3 kHz, bar 15 16-22 kHz. */
+        text(SPEC_X, SPEC_TOP + SPEC_H + 4, "0.2K", 1, DIM, BACK);
+        text(SPEC_X + 8 * SPEC_PITCH, SPEC_TOP + SPEC_H + 4, "3K", 1, DIM, BACK);
+        text(SPEC_X + 15 * SPEC_PITCH - 6, SPEC_TOP + SPEC_H + 4, "16K+", 1, DIM, BACK);
+        text(8, 231, "SELECT TRACK  KEYS PLAY  HOME BACK", 1, DIM, BACK);
+    }
+    if (paint_rendering && (paint_top >= SPEC_TOP + SPEC_H || paint_top + PAINT_ROWS <= SPEC_TOP)) return;
+    for (unsigned i = 0; i < SPECTRUM_BARS; ++i) {
+        unsigned level = frame_spectrum[i], h = level * SPEC_H / 255U, hot = level >= 240U;
+        uint32_t sig = h | (hot << 8);
+        uint32_t old = cache->tile_cache[i];
+        if (sig == old)
+            continue;
+        cache->tile_cache[i] = sig;
+        unsigned x = SPEC_X + i * SPEC_PITCH;
+        if (!paint_rendering) {
+            /* Mark pass: dirty only the rows that change colour, usually one
+             * or two bands around the bar top instead of the whole column. */
+            unsigned old_h = old & 0xffU, tall = h > old_h ? h : old_h;
+            if (old > 0x1ffU || old_h > SPEC_H)
+                paint_mark(x, SPEC_TOP, SPEC_W, SPEC_H);              /* unknown: whole column */
+            else if ((old >> 8) != hot)
+                paint_mark(x, SPEC_TOP + SPEC_H - tall, SPEC_W, tall); /* colour flip: whole bar */
+            else
+                paint_mark(x, SPEC_TOP + SPEC_H - tall, SPEC_W, tall - (h < old_h ? h : old_h));
+            continue;
+        }
+        /* Band pass (band_cache is reset per band): compose the full column
+         * clipped to this band, so marked rows come out right either way. */
+        paint_fill(x, SPEC_TOP, SPEC_W, SPEC_H - h, PANEL);
+        if (h)
+            paint_fill(x, SPEC_TOP + SPEC_H - h, SPEC_W, h, hot ? AMBER : ACCENT);
+    }
+}
+#endif
 static __attribute__((noinline)) void mix_draw(const struct groove_view v[8])
 {
     if (paint_rendering && (paint_top >= 184 || paint_top + PAINT_ROWS <= 32)) return;
@@ -1384,6 +1455,12 @@ static void draw_page_body(const struct fm1_ble_status *ble)
         return;
     }
     header(v);
+#ifdef FM1_SPECTRUM
+    if (visible == SPECTRUM) {
+        spectrum_draw();
+        return;
+    }
+#endif
     if (visible >= SOURCE) {
         edit_page_draw(visible);
         return;
@@ -1605,6 +1682,14 @@ static void draw(const struct fm1_ble_status *ble)
         midi_active[t] = (int32_t)(midi_until[t] - frame_time) > 0;
     }
     frame_ble = *ble;
+#ifdef FM1_SPECTRUM
+    /* Always drain (so the page opens on fresh data); decay is per poll,
+     * so poll on the animation cadence rather than on every input redraw. */
+    if (frame_time - spectrum_ms >= 30U) {
+        spectrum_ms = frame_time;
+        spectrum_poll(frame_spectrum);
+    }
+#endif
     if (visible == BLE) {
         fm1_bluetooth_get_status(&frame_radio);
         frame_radio_flags = groove_settings_radio_flags();
@@ -2087,6 +2172,14 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         }
         goto controls_done;
     }
+#ifdef FM1_SPECTRUM
+    if (page == SPECTRUM) {
+        /* View only: encoder 1 selects the track. The other encoders must not
+         * edit the song from a page that shows no controls. Keys still play. */
+        select_track(controls->encoders[0]);
+        goto controls_done;
+    }
+#endif
     if (page == SOURCE) {
         int delta = controls->encoders[0] + controls->encoders[1] + controls->encoders[3] + controls->encoders[6];
         source_preview = (unsigned)((int)source_preview + delta % GROOVE_SOURCES + GROOVE_SOURCES) % GROOVE_SOURCES;
@@ -2142,6 +2235,9 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 if (groove_source_type(track) == GROOVE_DX7) { page = NAME; name_cursor = 0; }
                 else r = -1;
             } else if (action == 18) { page = BLE; ble_view = ble_forget = ble_action = 0; ble_result = 0; }
+#ifdef FM1_SPECTRUM
+            else if (action == ACTION_SPECTRUM) page = SPECTRUM;
+#endif
             else {
                 if (!post(0xff, 0, 0, 1)) return 0;
                 memset(key_note, 0xff, sizeof key_note); project_keys = 0; writing = 0; page = OVERVIEW;

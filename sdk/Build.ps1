@@ -4,7 +4,10 @@ param(
     [switch]$Package,
     [switch]$FirmwareOnly,
     [string]$Toolchain = $env:FM1_PI32_TOOLCHAIN,
-    [string]$SourceUrl = $env:FM1_SOURCE_URL
+    [string]$SourceUrl = $env:FM1_SOURCE_URL,
+    # Optional spectrum analyzer: path to an ac791n-fft checkout whose
+    # fm1-spectrum staticlib was built with `cargo build --release -p fm1-spectrum`.
+    [string]$Spectrum = $env:FM1_SPECTRUM_DIR
 )
 $ErrorActionPreference = 'Stop'
 if ($FirmwareOnly -and $Package) { throw 'Choose -FirmwareOnly for local hardware tests or -Package for distribution, not both.' }
@@ -165,6 +168,29 @@ function Test-Firmware {
         if (!$info.ContainsKey($name) -or $info[$name].address -lt 0x01c00000 -or $info[$name].address -ge 0x01c80000) {
             throw "Panel scan code or wiring table is outside internal SRAM: $name"
         }
+    }
+    # An analyzer tap runs inside fm1_audio_irq, which keeps running while Flash
+    # is programmed. The SRAM check above covers only the tap itself, so it must
+    # also be a leaf: no call, no indirect jump, no tail jump out of itself.
+    if ($info.ContainsKey('spectrum_tap_q23')) {
+        $tap = $info['spectrum_tap_q23']
+        if (!$tap.size) { throw 'Cannot size spectrum_tap_q23.' }
+        $tapEnd = $tap.address + $tap.size
+        $listing = & (Join-Path $bin 'llvm-objdump.exe') -d -no-show-raw-insn ('-start-address=' + $tap.address) ('-stop-address=' + $tapEnd) $elf
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot disassemble spectrum_tap_q23.' }
+        $instructions = 0
+        foreach ($line in $listing) {
+            if ($line -cnotmatch '^\s*([0-9a-fA-F]+):\s') { continue }
+            $at = [Convert]::ToInt64($Matches[1],16)
+            if ($at -lt $tap.address -or $at -ge $tapEnd) { continue }
+            ++$instructions
+            if ($line -cmatch '\bcall\b|\bgoto\s+r\d') { throw "spectrum_tap_q23 must not call other code: $($line.Trim())" }
+            if ($line -cmatch '\bgoto\b[^<]*<[^:>]*:\s*([0-9a-fA-F]+)\s*>') {
+                $to = [Convert]::ToInt64($Matches[1],16)
+                if ($to -lt $tap.address -or $to -ge $tapEnd) { throw "spectrum_tap_q23 must not jump out of itself: $($line.Trim())" }
+            }
+        }
+        if ($instructions -lt 4) { throw 'Cannot inspect spectrum_tap_q23 instructions.' }
     }
     $bytes = [IO.File]::ReadAllBytes($elf)
     function Check-Range([long]$offset,[long]$count) {
@@ -361,6 +387,20 @@ $flags = @('-target','pi32v2','-integrated-as','-mcpu=r3','-mfprev1','-Wuninitia
     '-fno-unwind-tables','-ffunction-sections','-fdata-sections','-fmessage-length=0',
     '-cl-single-precision-constant','-mllvm','-pi32v2-large-program=true','-D__GCC_PI32V2__','-O2')
 foreach ($dir in $include) { $flags += '-I' + (Join-Path $root $dir) }
+$spectrumLib = $null
+if ($Spectrum) {
+    $spectrumRoot = [IO.Path]::GetFullPath($Spectrum)
+    $spectrumLib = Join-Path $spectrumRoot 'target/pi32v2-unknown-none/release/libfm1_spectrum.a'
+    $spectrumInclude = Join-Path $spectrumRoot 'fm1-spectrum/include'
+    if (!(Test-Path -LiteralPath $spectrumLib -PathType Leaf)) {
+        throw "Spectrum library missing: $spectrumLib. Run 'cargo build --release -p fm1-spectrum' in $spectrumRoot, or unset FM1_SPECTRUM_DIR."
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $spectrumInclude 'spectrum.h') -PathType Leaf)) { throw "Spectrum header missing: $spectrumInclude/spectrum.h" }
+    $flags += @('-DFM1_SPECTRUM', ('-I' + $spectrumInclude))
+    # Called from fm1_audio_irq: Test-Firmware enforces SRAM placement and that it calls nothing.
+    $extra += 'spectrum_tap_q23'
+    Write-Host "Spectrum analyzer: $spectrumLib"
+}
 $objects = @()
 $commands = @()
 Push-Location -LiteralPath $build
@@ -393,6 +433,7 @@ try {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root 'app') -Recurse -File | Sort-Object FullName) {
         $identityInputs += $file.FullName.Substring($root.Length+1).Replace('\','/') + ':' + (Hash $file.FullName)
     }
+    if ($spectrumLib) { $identityInputs += 'spectrum:' + (Hash $spectrumLib) }
     $buildIdentity = Hash-Text ($identityInputs -join "`n")
     $idBytes = for ($i=0; $i -lt 64; $i+=2) { '0x' + $buildIdentity.Substring($i,2) }
     if ($variant.update_family -ne 7 -or $variant.user_bytes -lt 4096 -or $variant.user_bytes % 4096) {
@@ -419,6 +460,21 @@ try {
         '--plugin-opt=-pi32v2-enable-rep-memop','--plugin-opt=-emulated-tls','--sort-common',
         '--plugin-opt=-pi32v2-large-program=true','--plugin-opt=-pi32v2-csync-before-rti=true','--start-group',
         '--whole-archive',('../../' + $variant.frozen),'--no-whole-archive')
+    if ($spectrumLib) {
+        # A Rust staticlib also bundles its own compiler_builtins. Link only the
+        # crate's objects: JieLi's compiler-rt keeps providing every helper to
+        # the firmware, and a prebuilt compiler_builtins can embed LLVM bitcode
+        # newer than this linker plugin reads.
+        $spectrumObjects = 'obj/spectrum'
+        if (Test-Path -LiteralPath $spectrumObjects) { Remove-Item -LiteralPath $spectrumObjects -Recurse -Force }
+        New-Item -ItemType Directory -Path $spectrumObjects | Out-Null
+        Push-Location -LiteralPath $spectrumObjects
+        try { Run (Join-Path $bin 'llvm-ar.exe') @('x', $spectrumLib) } finally { Pop-Location }
+        $own = @(Get-ChildItem -LiteralPath $spectrumObjects -File | Where-Object { $_.Name -cnotlike 'compiler_builtins-*' } |
+            Sort-Object Name | ForEach-Object { $spectrumObjects + '/' + $_.Name })
+        if (!$own.Count) { throw "No fm1-spectrum objects in $spectrumLib." }
+        $link += $own
+    }
     $link += @('../../sdk/lib/libc.a','../../sdk/lib/libcompiler_rt.a')
     $link += @('--end-group','--gc-sections','-Tgenerated/linker','-M=sdk.map','--undefined=connectivity_wl82_bluetooth_start')
     $link += @('--undefined=audio_app_bluetooth_open','--undefined=bt_get_local_name','--undefined=bt_get_mac_addr')
