@@ -37,10 +37,11 @@ void fm1_app_midi_received(unsigned source, const uint8_t *message, size_t bytes
 /* Read only inside fm1_app_sysex; retain alongside a deferred request. */
 unsigned fm1_midi_input_source(void);
 
-/* Queue local keys/controllers into the instrument's MIDI input.
+/* Queue local or routed messages into the instrument's MIDI input.
  * Complete short messages only (status + 7-bit data, no SysEx/running status).
  * Returns 0 when queued, -1 for invalid input or queue overflow. Overflow
- * requests a reset before later events. Control task context only; no ISR. */
+ * requests a reset before later events. Call only from the control task or
+ * fm1_app_midi_received() on CPU0. Do not call from an ISR. */
 int fm1_midi_post(const uint8_t *message, size_t bytes);
 /* Independent Bluetooth music and MIDI, including simultaneous use. Control
  * task only. A zero mask disables both links and discovery; the stack
@@ -91,12 +92,13 @@ int fm1_ble_disconnect(void);
 int fm1_ble_forget_bonds(void);
 void fm1_ble_get_status(struct fm1_ble_status *status);
 int fm1_ble_get_device(unsigned index, struct fm1_ble_device *device);
-/* Optional Control task hook for complete SysEx frames, including F0/F7.
+/* Optional MIDI routing task hook for complete SysEx frames, including F0/F7.
  * Maximum 1024 bytes; larger or interrupted frames are discarded. USB, BLE
  * and UART assemble frames separately. No receive-timestamp scheduling.
- * Copy or queue the frame; the transport retains ownership after return.
+ * The transport owns the buffer. For deferred work, copy the data you need
+ * and call fm1_control_request() before returning.
  * The default ignores application SysEx. Firmware update messages are handled
- * before this hook. No storage writes from the routing task. */
+ * before this hook. Do not block or write to storage in this callback. */
 void fm1_app_sysex(const uint8_t *message, size_t bytes);
 
 /* Output timing diagnostics. Read from the control task. */

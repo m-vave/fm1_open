@@ -13,7 +13,7 @@
                   "sdk/WebUpdate.js":  "8b24005fed8d69b8e5f68687a5948e4a028c670546a8a9053dac69c7d2749191",
                   "sdk/config/layout.h":  "a00c6e7f0c1f7f6b4f166168f9dd8d29184295d176370409af7b19768a92459f",
                   "sdk/firmware/FM-1_015.fwsc":  "db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a",
-                  "sdk/include/fm1.h":  "fb19009318299d04fc33cec12210b6ac427442b9256ee0a4a9ffc999e1f01c5c",
+                  "sdk/include/fm1.h":  "dd8489e0ce69d5f958640b351f3439cd73837763efb3e5602d4574ed9ff725c1",
                   "sdk/include/fm1_block.h":  "25be4238581552b1c9075f0ea51f919d353faaa8349e6f11f6bf268b6c96fa60",
                   "sdk/include/fm1_device.h":  "d927c7cdc0d46cfc0520effcef9971798a2cbc3147a7ccef56ed53d251f564a1",
                   "sdk/include/fm1_engine_control.h":  "1ff4ec2534bd465355c03e4ae3b205cabf213f81fb273df8cbac39b82112bb31",
