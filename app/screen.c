@@ -529,7 +529,13 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
             number(12, y + 5, t + 1, 1, 1, t == track ? BACK : colors[t], bg);
             paint_fill(7, y + 12, 3, 3, midi_active[t] ? GREEN : bg);
             char fm_name[8]={0}; uint8_t patch[156];
-            if (v[t].type==GROOVE_DX7 && !groove_fm_copy(t,patch,NULL)) memcpy(fm_name,patch+145,7);
+            /* paint_fill above already marks the name area during the damage pass.
+             * Only take the patch snapshot if this LCD transfer includes name pixels. */
+            if (paint_rendering && v[t].type == GROOVE_DX7 && v[t].ready &&
+                paint_x < 29U + 7U * 6U && paint_end > 29U &&
+                paint_top < y + 8U && paint_top + PAINT_ROWS > y + 1U &&
+                !groove_fm_copy(t, patch, NULL))
+                memcpy(fm_name, patch + 145, 7);
             text(29, y + 1,
                  !v[t].ready                  ? "ERROR"
                  : v[t].type == GROOVE_DX7    ? fm_name
