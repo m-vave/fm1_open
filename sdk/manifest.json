@@ -66,8 +66,8 @@
                   "sdk/tools/pack/ota.bin":  "ef1f2db89b011fa53e71df363f0122de0ea896618c53fb53e8da676322004541",
                   "sdk/tools/pack/uboot.boot":  "b88747cb72afc554d6ca078594a89f4fdcea5a74d26345b633f8e2524e7e3415",
                   "sdk/include/fm1_audio_io.h":  "3c82758517f004ce02b1c0d89cadad4dc1e43d6b06f747daa6e8754c736e05df",
-                  "sdk/lib/libfm1_engine.a":  "733a96c5d32e00244e31d7d7c36a4c1fb7646114f218526ee6a0964e56f94ea2",
-                  "sdk/synth.json":  "c0c92cacb2ea7ef582f7f387712345174208b24343830ab334a73eb3583ea488",
+                  "sdk/lib/libfm1_engine.a":  "d086940605fe32321cc9c59d25079e6b944bb979ccdd33c58215313b83e80f4c",
+                  "sdk/synth.json":  "528ab603b903d535e0997b0afeee510447b52ca96167ec3980f12d164a49ea23",
                   "sdk/config/linker.ld.in":  "f9861aafebf6913ce70bea74e7448769a8def498e1a0bf981281cfd94a3e9b3f"
               },
     "external_toolchain":  {

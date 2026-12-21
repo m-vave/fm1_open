@@ -951,7 +951,8 @@ __attribute__((cold, minsize)) int groove_source_set(unsigned track, unsigned ty
         fm1_web_resume();
         return -1;
     }
-    if (track_roles[track] == GROOVE_TRACK_NORMAL) groove_edit_checkpoint(0x90000U + track);
+    /* Step clearing uses 0x90000 + track * 64 + step. */
+    if (track_roles[track] == GROOVE_TRACK_NORMAL) groove_edit_checkpoint(0x9e000U + track);
     control_panic(track);
     source_destroy(track);
     sources[track] = next;
@@ -1604,7 +1605,8 @@ __attribute__((cold, minsize)) void groove_lfo_edit(unsigned track, unsigned par
     unsigned limit = parameter < 2 ? 100 : parameter == 2 ? 1 : 3;
     unsigned value = adjust_value(values[parameter], delta, limit);
     if (value == values[parameter]) return;
-    if (track_roles[track] == GROOVE_TRACK_NORMAL) groove_edit_checkpoint(0x9c000U + track * 4U + parameter);
+    /* Keep LFO edits separate from the 0x9c000 send controls. */
+    if (track_roles[track] == GROOVE_TRACK_NORMAL) groove_edit_checkpoint(0x9f000U + track * 4U + parameter);
     if (track_roles[track] == GROOVE_TRACK_NORMAL) groove_project_touch();
     fm1_web_pause();
     values[parameter] = (uint8_t)value;
