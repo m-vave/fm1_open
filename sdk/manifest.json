@@ -5,11 +5,11 @@
     "library_format":  "Native archives: ELF32 PI32v2, no LLVM bitcode or DWARF.",
     "files":  {
                   "sdk/Build.ps1":  "cd941fe58ac5203b19b64dd0c9d050aca282af601426b34c498f0a8c55ef0b45",
-                  "sdk/I18n.js":  "e5e980299862f3b833c9534f4b6d7e9fab91768b61433df6ec34d9f66f31d46e",
+                  "sdk/I18n.js":  "35320b54890709154fa0add2aa6a34ce364c0de192d53386a91efa4afaebbcff",
                   "sdk/Package.cs":  "1073026536b64f0d90a60f1a4229703a7fd8d2eaefee2310d8161a4dabdbe2dd",
                   "sdk/Samples.js":  "2bc3e5b6cbb7d5ddc01f22389ce034a1abed4f78e2ea5a1c6cd2fc925a68fc2b",
                   "sdk/Simulator.js":  "adca35e3c7abfb4d47468aa49a25f05b8fb2f65085f44606e5d550ca82485a85",
-                  "sdk/Update.html.in":  "3f8bf612ec3c440aecd591558fd36f2c0e63662fb601d1ca61615c8808991f4f",
+                  "sdk/Update.html.in":  "5aa2caea94579acd819c35bb986dfda25202c7739519cfad1355582facecd265",
                   "sdk/WebUpdate.js":  "8b24005fed8d69b8e5f68687a5948e4a028c670546a8a9053dac69c7d2749191",
                   "sdk/config/layout.h":  "a00c6e7f0c1f7f6b4f166168f9dd8d29184295d176370409af7b19768a92459f",
                   "sdk/firmware/FM-1_015.fwsc":  "db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a",
